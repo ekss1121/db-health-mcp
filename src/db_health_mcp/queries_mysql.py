@@ -45,13 +45,22 @@ WHERE table_schema = 'performance_schema'
   AND table_name = 'events_statements_summary_by_digest'
 """
 
+# Grouped by digest text (the same statement digested under several
+# schemas would otherwise appear more than once), and statements called
+# fewer than %(min_calls)s times are skipped (one-off bulk loads, migrations).
+#
+# Excluding this server's own statements: DIGEST_TEXT is normalized and has
+# comments stripped, so a marker comment (as used for PostgreSQL) does not
+# survive. Instead, every query this server sends references
+# information_schema or performance_schema, which the filters below exclude.
 SLOW_QUERIES = """
 SELECT
     LEFT(DIGEST_TEXT, 300) AS query,
-    COUNT_STAR AS calls,
-    AVG_TIMER_WAIT / 1000000000.0 AS mean_exec_time,
-    SUM_TIMER_WAIT / 1000000000.0 AS total_exec_time,
-    SUM_ROWS_SENT AS `rows`
+    SUM(COUNT_STAR) AS calls,
+    SUM(SUM_TIMER_WAIT) / NULLIF(SUM(COUNT_STAR), 0) / 1000000000.0
+        AS mean_exec_time,
+    SUM(SUM_TIMER_WAIT) / 1000000000.0 AS total_exec_time,
+    SUM(SUM_ROWS_SENT) AS `rows`
 FROM performance_schema.events_statements_summary_by_digest
 WHERE DIGEST_TEXT NOT LIKE '%%performance_schema%%'
   AND DIGEST_TEXT NOT LIKE '%%information_schema%%'
@@ -62,8 +71,40 @@ WHERE DIGEST_TEXT NOT LIKE '%%performance_schema%%'
     OR DIGEST_TEXT LIKE 'UPDATE%%'
     OR DIGEST_TEXT LIKE 'DELETE%%'
     OR DIGEST_TEXT LIKE 'REPLACE%%')
-ORDER BY AVG_TIMER_WAIT DESC
+GROUP BY DIGEST_TEXT
+HAVING SUM(COUNT_STAR) >= %(min_calls)s
+ORDER BY mean_exec_time DESC
 LIMIT %(limit)s
+"""
+
+# Workload statements digested in the current schema, most frequent first.
+# Used to infer which column a missing index should cover.
+WORKLOAD_STATEMENTS = """
+SELECT
+    DIGEST_TEXT AS query,
+    SUM(COUNT_STAR) AS calls
+FROM performance_schema.events_statements_summary_by_digest
+WHERE SCHEMA_NAME = DATABASE()
+  AND DIGEST_TEXT IS NOT NULL
+  AND DIGEST_TEXT NOT LIKE '%%performance_schema%%'
+  AND DIGEST_TEXT NOT LIKE '%%information_schema%%'
+  AND (DIGEST_TEXT LIKE 'SELECT%%'
+    OR DIGEST_TEXT LIKE 'UPDATE%%'
+    OR DIGEST_TEXT LIKE 'DELETE%%')
+GROUP BY DIGEST_TEXT
+ORDER BY SUM(COUNT_STAR) DESC
+LIMIT 500
+"""
+
+# Column names of the given tables in the current schema.
+TABLE_COLUMNS = """
+SELECT
+    table_schema AS schemaname,
+    table_name,
+    column_name
+FROM information_schema.columns
+WHERE table_schema = DATABASE()
+  AND table_name IN %(tables)s
 """
 
 # Tables read by full table scans. The sys view counts rows read through

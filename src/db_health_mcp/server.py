@@ -63,7 +63,7 @@ def _overview(conn) -> dict:
     }
 
 
-def _slow_queries(conn, limit: int) -> tuple[dict, list[dict]]:
+def _slow_queries(conn, limit: int, min_calls: int = 1) -> tuple[dict, list[dict]]:
     if conn.engine == db.MYSQL:
         if not conn.fetch_one(queries_mysql.HAS_STATEMENT_DIGESTS):
             return (
@@ -78,7 +78,9 @@ def _slow_queries(conn, limit: int) -> tuple[dict, list[dict]]:
                 },
                 [],
             )
-        rows = conn.fetch_all(queries_mysql.SLOW_QUERIES, {"limit": limit})
+        rows = conn.fetch_all(
+            queries_mysql.SLOW_QUERIES, {"limit": limit, "min_calls": min_calls}
+        )
         findings = analysis.summarize_slow_queries(rows, limit, engine=db.MYSQL)
         return (
             {
@@ -105,7 +107,9 @@ def _slow_queries(conn, limit: int) -> tuple[dict, list[dict]]:
             },
             [],
         )
-    rows = conn.fetch_all(queries.SLOW_QUERIES, {"limit": limit})
+    rows = conn.fetch_all(
+        queries.SLOW_QUERIES, {"limit": limit, "min_calls": min_calls}
+    )
     findings = analysis.summarize_slow_queries(rows, limit)
     return (
         {
@@ -117,10 +121,40 @@ def _slow_queries(conn, limit: int) -> tuple[dict, list[dict]]:
     )
 
 
+def _suggest_index_columns(conn, findings: list[dict]) -> None:
+    """Fill in the index column for missing-index findings from the
+    statement statistics, when available. Best effort: without statement
+    stats (or the privileges to read them) the placeholder fix stays."""
+    if not findings:
+        return
+    mysql = conn.engine == db.MYSQL
+    q = queries_mysql if mysql else queries
+    has_stats = q.HAS_STATEMENT_DIGESTS if mysql else q.HAS_PG_STAT_STATEMENTS
+    tables = sorted({f["table"].split(".", 1)[-1] for f in findings})
+    try:
+        if not conn.fetch_one(has_stats):
+            return
+        statements = conn.fetch_all(q.WORKLOAD_STATEMENTS)
+        columns = conn.fetch_all(
+            q.TABLE_COLUMNS, {"tables": tuple(tables) if mysql else tables}
+        )
+    except Exception:
+        conn.rollback()
+        return
+    columns_by_table: dict[str, set[str]] = {}
+    for c in columns:
+        key = f"{c['schemaname']}.{c['table_name']}"
+        columns_by_table.setdefault(key, set()).add(str(c["column_name"]).lower())
+    analysis.enrich_missing_index_findings(
+        findings, statements, columns_by_table, engine=conn.engine
+    )
+
+
 def _missing_indexes(conn) -> tuple[dict, list[dict]]:
     if conn.engine == db.MYSQL:
         rows = conn.fetch_all(queries_mysql.FULL_TABLE_SCANS)
         findings = analysis.analyze_mysql_missing_indexes(rows)
+        _suggest_index_columns(conn, findings)
         return (
             {
                 "suspect_tables": findings,
@@ -134,6 +168,7 @@ def _missing_indexes(conn) -> tuple[dict, list[dict]]:
         )
     rows = conn.fetch_all(queries.SEQ_SCAN_HEAVY)
     findings = analysis.analyze_missing_indexes(rows)
+    _suggest_index_columns(conn, findings)
     return (
         {
             "suspect_tables": findings,
@@ -216,7 +251,10 @@ def health_report(database_url: str | None = None) -> dict:
 
     def go(conn):
         overview = _overview(conn)
-        slow_payload, slow = _slow_queries(conn, limit=10)
+        slow_payload, slow = _slow_queries(
+            conn, limit=10, min_calls=analysis.MIN_CALLS_FOR_SLOW_FINDING
+        )
+        slow = analysis.slow_query_findings(slow)
         _, missing = _missing_indexes(conn)
         _, bloat = _table_bloat(conn)
         _, unused = _index_usage(conn)
@@ -246,18 +284,25 @@ def db_overview(database_url: str | None = None) -> dict:
 
 
 @mcp.tool()
-def slow_queries(database_url: str | None = None, limit: int = 10) -> dict:
+def slow_queries(
+    database_url: str | None = None, limit: int = 10, min_calls: int = 1
+) -> dict:
     """List the slowest queries by mean execution time (MySQL:
     performance_schema statement digests; PostgreSQL: pg_stat_statements).
-    If the statistics source is unavailable, returns instructions for
-    enabling it instead of failing."""
-    return _run(database_url, lambda conn: _slow_queries(conn, limit)[0])
+    Identical statement texts are merged; statements run fewer than
+    `min_calls` times are skipped. If the statistics source is unavailable,
+    returns instructions for enabling it instead of failing."""
+    return _run(
+        database_url, lambda conn: _slow_queries(conn, limit, min_calls)[0]
+    )
 
 
 @mcp.tool()
 def missing_indexes(database_url: str | None = None) -> dict:
     """Find tables that are read mostly by full/sequential scans — the
-    classic symptom of a missing index."""
+    classic symptom of a missing index. When statement statistics are
+    available, the suggested index names the column the workload filters
+    or joins on most."""
     return _run(database_url, lambda conn: _missing_indexes(conn)[0])
 
 

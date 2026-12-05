@@ -46,6 +46,15 @@ into one report:
 - **A suggested fix per finding**, as SQL text — e.g. the exact
   `CREATE INDEX` / `OPTIMIZE TABLE` / `DROP INDEX` statement. The server is
   read-only: it proposes fixes, it never executes them.
+- **Low-noise by default**: a statement only counts as a slow-query finding
+  when it averages >= 100 ms *and* has run at least 5 times, so one-off bulk
+  loads, migrations and fast queries do not drag the score down. Identical
+  statement texts are merged, and the server's own catalog queries are
+  excluded.
+- **Index suggestions name the column**: when statement statistics are
+  available, the missing-index fix uses the column the workload actually
+  filters or joins on (e.g. `CREATE INDEX ... (customer_id)`), with the
+  other candidates and an example statement listed alongside.
 
 Sample output (abridged, from a real run against MySQL 8.0.46):
 
@@ -154,6 +163,12 @@ Then just ask:
   checks still run.
 - PostgreSQL `slow_queries` needs the `pg_stat_statements` extension; same
   deal — you get enable instructions, not an error.
+- The `slow_queries` tool lists the slowest statements whatever their call
+  count (`min_calls` defaults to 1); `health_report` applies the stricter
+  filter described above before scoring.
+- Index-column inference is a text heuristic over the captured statements,
+  validated against the table's real columns. It never invents a column,
+  but check the suggestion with `EXPLAIN` before creating the index.
 - Statistics accumulate over time (MySQL: since server start; PostgreSQL:
   since the last stats reset) — on a freshly restarted database the
   scan/index findings need some real traffic before they mean much.

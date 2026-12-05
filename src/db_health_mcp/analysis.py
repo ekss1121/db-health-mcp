@@ -7,6 +7,8 @@ Each function returns a list of finding dicts with a consistent shape:
 
 from __future__ import annotations
 
+import re
+
 # --- Tunables ---------------------------------------------------------------
 
 # A table needs at least this many live rows before a missing index is worth
@@ -19,6 +21,13 @@ BLOAT_WARN_RATIO = 0.10
 BLOAT_HIGH_RATIO = 0.25
 # Unused indexes smaller than this are not worth flagging.
 MIN_UNUSED_INDEX_BYTES = 1 * 1024 * 1024  # 1 MiB
+# Slow-query severity bands, by mean execution time.
+SLOW_WARN_MS = 100
+SLOW_HIGH_MS = 1000
+# A statement must have run at least this many times before health_report
+# treats it as a slow query worth tuning. One-off statements (bulk loads,
+# migrations, ad-hoc queries) are noise, not a pattern.
+MIN_CALLS_FOR_SLOW_FINDING = 5
 
 
 def human_bytes(n: float | int | None) -> str:
@@ -175,7 +184,11 @@ def summarize_slow_queries(
     out = []
     for r in rows[:limit]:
         mean_ms = float(r.get("mean_exec_time") or 0)
-        severity = "high" if mean_ms >= 1000 else "warning" if mean_ms >= 100 else "info"
+        severity = (
+            "high" if mean_ms >= SLOW_HIGH_MS
+            else "warning" if mean_ms >= SLOW_WARN_MS
+            else "info"
+        )
         out.append(
             {
                 "severity": severity,
@@ -192,6 +205,153 @@ def summarize_slow_queries(
             }
         )
     return out
+
+
+def slow_query_findings(summary: list[dict]) -> list[dict]:
+    """Pick the slow-query rows that count as health findings.
+
+    `summarize_slow_queries` lists the top statements by mean time, fast
+    ones included (useful for the `slow_queries` tool). For scoring, only
+    statements at or above the warning band are problems; a 5 ms query is
+    not a finding. The minimum-calls filter is applied in SQL.
+    """
+    return [f for f in summary if f.get("severity") in ("warning", "high")]
+
+
+# --- index column inference -------------------------------------------------
+#
+# pg_stat_statements / performance_schema digests hold the workload's
+# statement texts. For a table flagged by the missing-index check, the
+# columns its statements filter or join on are the natural index
+# candidates. This is a heuristic text scan (not a SQL parser): candidates
+# are validated against the table's real column list, so a misread token
+# can only drop a suggestion, never invent a column.
+
+_IDENT = r"[A-Za-z_][\w$]*"
+_PREDICATE_RE = re.compile(
+    rf"(?:\b({_IDENT})\s*\.\s*)?\b({_IDENT})\s*"
+    r"(?:=|<>|!=|<=|>=|<|>|\bIN\b|\bNOT\s+IN\b|\bLIKE\b|\bILIKE\b"
+    r"|\bBETWEEN\b|\bIS\b)",
+    re.IGNORECASE,
+)
+# Right-hand side of a comparison, qualified only (`ON u.id = o.user_id`):
+# unqualified right-hand tokens are usually values or parameters.
+_RHS_RE = re.compile(
+    rf"(?:=|<>|!=|<=|>=|<|>)\s*({_IDENT})\s*\.\s*({_IDENT})",
+    re.IGNORECASE,
+)
+_CLAUSE_RE = re.compile(
+    r"\b(?:WHERE|ON)\b(.*?)(?=\b(?:GROUP\s+BY|ORDER\s+BY|LIMIT|HAVING"
+    r"|JOIN|LEFT|RIGHT|INNER|FULL|CROSS|UNION|RETURNING|FOR\s+UPDATE"
+    r"|WHERE|ON)\b|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_NOT_ALIAS = {
+    "where", "on", "join", "left", "right", "inner", "full", "cross",
+    "outer", "group", "order", "limit", "set", "using", "natural", "union",
+    "having", "returning", "for", "values", "select", "window", "offset",
+}
+
+
+def _table_ref_re(table: str) -> re.Pattern:
+    return re.compile(
+        rf"\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:{_IDENT}\s*\.\s*)?"
+        rf"{re.escape(table)}\b(?:\s+(?:AS\s+)?({_IDENT}))?",
+        re.IGNORECASE,
+    )
+
+
+def infer_index_columns(
+    table: str, statements: list[dict], columns: set[str]
+) -> list[dict]:
+    """Rank `table`'s columns by how often workload statements filter or
+    join on them.
+
+    `statements` are rows with `query` and `calls`; `columns` is the set of
+    the table's real column names (lowercase). Returns
+    [{column, calls, example}] sorted by calls, descending.
+    """
+    table_l = table.lower()
+    ref_re = _table_ref_re(table)
+    tally: dict[str, dict] = {}
+    for st in statements:
+        text = (st.get("query") or "").replace("`", "").replace('"', "")
+        refs = list(ref_re.finditer(text))
+        if not refs:
+            continue
+        names = {table_l}
+        for m in refs:
+            alias = (m.group(1) or "").lower()
+            if alias and alias not in _NOT_ALIAS:
+                names.add(alias)
+        calls = int(st.get("calls") or 0)
+        seen: set[str] = set()
+        for clause in _CLAUSE_RE.finditer(text):
+            body = clause.group(1)
+            for m in [*_PREDICATE_RE.finditer(body), *_RHS_RE.finditer(body)]:
+                qual, col = (m.group(1) or "").lower(), m.group(2).lower()
+                if col not in columns or (qual and qual not in names):
+                    continue
+                seen.add(col)
+        for col in seen:
+            entry = tally.setdefault(
+                col, {"column": col, "calls": 0, "example": None, "_best": -1}
+            )
+            entry["calls"] += calls
+            if calls > entry["_best"]:
+                entry["_best"] = calls
+                entry["example"] = " ".join(text.split())[:200]
+    ranked = sorted(tally.values(), key=lambda e: e["calls"], reverse=True)
+    for e in ranked:
+        e.pop("_best", None)
+    return ranked
+
+
+def enrich_missing_index_findings(
+    findings: list[dict],
+    statements: list[dict],
+    columns_by_table: dict[str, set[str]],
+    engine: str = "postgres",
+) -> list[dict]:
+    """Replace the `<column>` placeholder in missing-index findings with the
+    column the workload actually filters on, when one can be inferred.
+
+    Mutates and returns `findings`. Findings without evidence keep the
+    placeholder fix.
+    """
+    for f in findings:
+        qualified = f.get("table") or ""
+        schema, _, table = qualified.partition(".")
+        candidates = infer_index_columns(
+            table, statements, columns_by_table.get(qualified, set())
+        )
+        if not candidates:
+            continue
+        top = candidates[0]
+        col = top["column"]
+        f["candidate_columns"] = candidates[:5]
+        f["message"] = (
+            f"{f.get('message', '')} Captured statements filter or join on "
+            f"`{col}` most often ({top['calls']:,} calls), e.g. "
+            f"`{top['example']}`"
+        ).strip()
+        f["advice"] = (
+            f"Index the column the hot statements filter on. Check with "
+            f"EXPLAIN that the index is picked up; if several columns are "
+            f"always filtered together, a composite index may fit better "
+            f"(other candidates: "
+            f"{', '.join(c['column'] for c in candidates[1:5]) or 'none'})."
+        )
+        if engine == "mysql":
+            f["suggested_fix"] = (
+                f"CREATE INDEX idx_{table}_{col} ON `{schema}`.`{table}` (`{col}`);"
+            )
+        else:
+            f["suggested_fix"] = (
+                f"CREATE INDEX CONCURRENTLY idx_{table}_{col} "
+                f"ON {schema}.{table} ({col});"
+            )
+    return findings
 
 
 # --- MySQL -------------------------------------------------------------------
