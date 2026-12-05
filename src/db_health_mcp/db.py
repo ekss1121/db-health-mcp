@@ -99,6 +99,18 @@ class Connection:
         except Exception:
             pass
 
+    def rollback(self) -> None:
+        """Clear a failed transaction so later queries can still run.
+
+        psycopg opens a transaction implicitly; after a failed statement
+        every following query errors until it is rolled back. PyMySQL runs
+        in autocommit mode, where this is a harmless no-op.
+        """
+        try:
+            self._raw.rollback()
+        except Exception:
+            pass
+
     # -- queries ------------------------------------------------------------
     def fetch_all(self, sql: str, params: dict | None = None) -> list[dict]:
         cur = self._cursor()
