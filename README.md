@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white" alt="MySQL 8">
   <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 16">
-  <img src="https://img.shields.io/badge/tests-30%20passing-brightgreen" alt="30 tests passing">
+  <img src="https://img.shields.io/badge/tests-60%20passing-brightgreen" alt="60 tests passing">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
   <img src="https://img.shields.io/badge/MCP-server-purple" alt="MCP server">
 </p>
@@ -21,7 +21,7 @@ finding. PostgreSQL is supported too.
 > `health_report` instead of guessing.
 
 <p align="center">
-  <img src="docs/health-card.svg" alt="Sample health report card: score 44/100, grade D, with per-category findings" width="640">
+  <img src="docs/health-card.svg" alt="Health report card from a real run against MySQL 8.0.46: score 69/100, grade C; slow queries warning −7, missing indexes warning −7, table bloat high −15, unused indexes info −2" width="640">
 </p>
 
 ## How it works
@@ -56,44 +56,91 @@ into one report:
   filters or joins on (e.g. `CREATE INDEX ... (customer_id)`), with the
   other candidates and an example statement listed alongside.
 
-Sample output (abridged, from a real run against MySQL 8.0.46):
+### What you get back
 
-```markdown
-# Database health report (mysql)
+`health_report` returns the structured findings (JSON) plus `report_text`,
+a ready-to-show Markdown report. This is the unabridged `report_text` of a
+real run against MySQL 8.0.46, seeded with
+[`examples/seed_mysql.py`](examples/seed_mysql.py) (one planted problem
+per check):
 
-**Score: 44/100 (grade D)**
+````markdown
+# Database health report: 69/100 (grade C)
 
-- Server: 8.0.46-0ubuntu0.24.04.5
-- Database size: 5.2 MB
-- Active connections: 2
-- Largest table: healthdemo.logs (2.5 MB)
+MySQL 8.0.46 · database `healthdemo` · 19.1 MB · 2 connections · largest table `healthdemo.logs` (13.1 MB)
 
-Findings: 14 (1 high, 3 warning, 10 info)
+**4 findings**: 1 high, 2 warning, 1 info.
 
-## [HIGH] Table bloat / fragmentation: healthdemo.logs
+| Check | Status | Findings | Points lost |
+| --- | --- | ---: | ---: |
+| Slow queries | 🟠 WARNING | 1 | −7 |
+| Missing indexes | 🟠 WARNING | 1 | −7 |
+| Table bloat / fragmentation | 🔴 HIGH | 1 | −15 |
+| Unused indexes | 🔵 INFO | 1 | −2 |
 
-80% of the table's allocated space is free (10.0 MB of 12.5 MB), left
-behind by deletes/updates.
+## Findings
 
-Suggested fix: `OPTIMIZE TABLE `healthdemo`.`logs`;`
+### 1. 🔴 HIGH · Table bloat / fragmentation: `healthdemo.logs`
 
-## [WARNING] Missing indexes: healthdemo.orders
+75% of the table's allocated space is free (39.0 MB of 52.1 MB), left behind by deletes/updates.
 
-Full table scans have read 600,000 rows from this ~19,922-row table
-(30 full passes).
+**What to do:** OPTIMIZE TABLE rebuilds the table and returns the free space to the tablespace; it locks the table (or works online for InnoDB in most cases), so run it in a quiet window.
 
-Suggested fix: `CREATE INDEX idx_orders_<column> ON `healthdemo`.`orders` (<column>); ...`
-
-## [INFO] Unused indexes: healthdemo.users
-
-Index has never been used since the server started, but still costs write
-overhead on every insert/update.
-
-Suggested fix: `DROP INDEX `idx_nickname_unused` ON `healthdemo`.`users`;`
+```sql
+OPTIMIZE TABLE `healthdemo`.`logs`;
 ```
 
-Verified end to end against live **MySQL 8.0.46** and **PostgreSQL 16.15**
-(all six tools, both engines), plus 30 unit tests with mocked rows.
+### 2. 🟠 WARNING · Slow queries: `` SELECT `SLEEP` (?) ``
+
+Mean **150 ms** over 6 calls (902 ms in total, 1.0 rows per call).
+
+```sql
+SELECT `SLEEP` (?)
+```
+
+**What to do:** Run EXPLAIN ANALYZE on this query and look for full table scans (type: ALL) or bad row estimates.
+
+### 3. 🟠 WARNING · Missing indexes: `healthdemo.orders`
+
+Full table scans have read 4,000,000 rows from this ~48,868-row table (82 full passes). Captured statements filter or join on `customer_id` most often (80 calls), e.g. `SELECT COUNT ( * ) FROM orders WHERE customer_id = ?`
+
+**What to do:** Index the column the hot statements filter on. Check with EXPLAIN that the index is picked up; if several columns are always filtered together, a composite index may fit better (other candidates: none).
+
+```sql
+CREATE INDEX idx_orders_customer_id ON `healthdemo`.`orders` (`customer_id`);
+```
+
+### 4. 🔵 INFO · Unused indexes: `idx_orders_note_unused` on `healthdemo.orders`
+
+Index has never been used since the server started (per sys.schema_unused_indexes), but still costs write overhead on every insert/update.
+
+**What to do:** Candidate for removal. Confirm the server has been up long enough for statistics to be meaningful, then drop it during a quiet window.
+
+```sql
+DROP INDEX `idx_orders_note_unused` ON `healthdemo`.`orders`;
+```
+
+---
+
+_Score: start at 100; each finding costs 15 (high), 7 (warning) or 2 (info) points, capped at 30 per check. Suggested fixes are never executed._
+````
+
+The card at the top of this page is the same run, rendered by the server
+itself. To get one, pass `card_path` (a path ending in `.svg`) to
+`health_report`, or use the command line:
+
+```bash
+db-health-mcp report --url mysql://user:pass@localhost:3306/mydb \
+    --card health-card.svg          # also: -o report.md, --json report.json
+```
+
+Each bar shows the points that check costs, out of the 30-point cap per
+check. Without arguments `db-health-mcp` runs the MCP server, as MCP clients
+expect.
+
+Verified end to end against live **MySQL 8.0.46** and **PostgreSQL 16.16**
+(all six tools, both engines; reproduce with the scripts in
+[`examples/`](examples/)), plus 60 unit tests with mocked rows.
 
 ## Individual check tools
 

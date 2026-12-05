@@ -14,6 +14,7 @@ Notes:
 
 OVERVIEW = """
 SELECT VERSION() AS version,
+       DATABASE() AS database_name,
        (SELECT COALESCE(SUM(data_length + index_length), 0)
           FROM information_schema.tables
          WHERE table_schema = DATABASE()) AS size_bytes

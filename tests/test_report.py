@@ -118,7 +118,7 @@ def test_build_report_clean_database():
 
 def test_report_text_contains_fix_and_score():
     text = _sample_report()["report_text"]
-    assert "Score: 76/100 (grade B)" in text
+    assert "# Database health report: 76/100 (grade B)" in text
     assert "DROP INDEX `orders_legacy_idx` ON `shop`.`orders`;" in text
-    assert "[HIGH] Slow queries" in text
+    assert "🔴 HIGH · Slow queries" in text
     assert "shop.orders" in text
