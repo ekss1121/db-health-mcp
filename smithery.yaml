@@ -1,0 +1,19 @@
+# Smithery configuration — https://smithery.ai
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required:
+      - databaseUrl
+    properties:
+      databaseUrl:
+        type: string
+        description: "Database connection string (mysql:// or postgresql://). Read-only credentials recommended; the server never writes."
+  commandFunction: |-
+    (config) => ({
+      command: 'db-health-mcp',
+      args: [],
+      env: { DATABASE_URL: config.databaseUrl }
+    })
+  exampleConfig:
+    databaseUrl: "mysql://user:pass@localhost:3306/mydb"
