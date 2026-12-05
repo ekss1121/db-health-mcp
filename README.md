@@ -1,5 +1,16 @@
 # db-health-mcp
 
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white" alt="MySQL 8">
+  <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 16">
+  <img src="https://img.shields.io/badge/tests-30%20passing-brightgreen" alt="30 tests passing">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
+  <img src="https://img.shields.io/badge/MCP-server-purple" alt="MCP server">
+</p>
+
+<p align="center"><b>Your database looks fine. Probably.</b></p>
+
 **One call. One health report for your database.** An MCP server that lets
 Claude, Cursor, or any MCP client run a real checkup on your **MySQL**
 database — slow queries, missing indexes, fragmentation, dead-weight
@@ -8,6 +19,20 @@ finding. PostgreSQL is supported too.
 
 > Ask your agent: **"What's wrong with my database?"** — and watch it run
 > `health_report` instead of guessing.
+
+<p align="center">
+  <img src="docs/health-card.svg" alt="Sample health report card: score 44/100, grade D, with per-category findings" width="640">
+</p>
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["💬 You ask:<br/>'What's wrong with my database?'"] --> B["🤖 MCP client<br/>(Claude, Cursor, ...)"]
+    B -->|health_report| C["🩺 db-health-mcp"]
+    C -->|read-only SELECTs| D[("MySQL 8 / PostgreSQL 16<br/>performance_schema · sys · pg_stat")]
+    C --> E["📋 Scored report<br/>0–100 + grade · findings by severity<br/>fix SQL for every finding"]
+```
 
 ## The headline: `health_report`
 
