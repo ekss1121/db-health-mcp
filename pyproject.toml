@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "db-health-mcp"
+version = "0.2.1"
+description = "An MCP server that gives your AI agent a stethoscope for MySQL (and PostgreSQL): one-call health report with a score, plus slow queries, missing indexes, fragmentation/bloat, and unused indexes."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.2,<2",
+    "PyMySQL>=1.1",
+    "psycopg[binary]>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+db-health-mcp = "db_health_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/db_health_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
