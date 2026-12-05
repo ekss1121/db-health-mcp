@@ -3,14 +3,16 @@ name: Weekly Release
 on:
   schedule:
     - cron: "17 17 * * 1"   # 每周一 17:17 UTC ≈ 09:17 PT
-  workflow_dispatch:        # 也可在 Actions 页手动随时触发
+  workflow_dispatch:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: pypi
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,7 +23,7 @@ jobs:
         run: |
           CUR=$(grep -m1 '^version = ' pyproject.toml | sed 's/.*"\(.*\)".*/\1/')
           if ! git rev-parse "v$CUR" >/dev/null 2>&1; then
-            echo "version=$CUR" >> "$GITHUB_OUTPUT"   # 当前版本还没发过，直接发它
+            echo "version=$CUR" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "$(git log "v$CUR"..HEAD --oneline)" ]; then
@@ -35,8 +37,23 @@ jobs:
           git push
           echo "version=$NEW" >> "$GITHUB_OUTPUT"
 
-      - name: Tag (triggers publish.yml -> PyPI)
+      - name: Tag
         if: steps.ver.outputs.skip != '1'
         run: |
           git tag "v${{ steps.ver.outputs.version }}"
           git push origin "v${{ steps.ver.outputs.version }}"
+
+      - uses: actions/setup-python@v5
+        if: steps.ver.outputs.skip != '1'
+        with:
+          python-version: "3.12"
+
+      - name: Build distributions
+        if: steps.ver.outputs.skip != '1'
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+
+      - name: Publish to PyPI
+        if: steps.ver.outputs.skip != '1'
+        uses: pypa/gh-action-pypi-publish@release/v1
