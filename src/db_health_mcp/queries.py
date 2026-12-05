@@ -15,7 +15,9 @@ text, so the slow-query checks can exclude the server's own statements
 MARKER = "db-health-mcp"
 
 OVERVIEW = """
-SELECT /* db-health-mcp */ version() AS version, pg_database_size(current_database()) AS size_bytes
+SELECT /* db-health-mcp */ version() AS version,
+       current_database() AS database_name,
+       pg_database_size(current_database()) AS size_bytes
 """
 
 CONNECTION_COUNT = """

@@ -18,7 +18,11 @@ from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP
 
-from . import analysis, db, queries, queries_mysql, report
+import json
+import sys
+from pathlib import Path
+
+from . import analysis, card, db, queries, queries_mysql, report
 
 mcp = FastMCP("db-health-mcp")
 
@@ -48,6 +52,7 @@ def _overview(conn) -> dict:
     return {
         "engine": conn.engine,
         "version": info["version"],
+        "database_name": info.get("database_name"),
         "database_size": analysis.human_bytes(info["size_bytes"]),
         "database_size_bytes": info["size_bytes"],
         "active_connections": conns["connections"],
@@ -242,38 +247,59 @@ def _index_usage(conn) -> tuple[dict, list[dict]]:
 # --- tools --------------------------------------------------------------------
 
 
+def _health_report(conn) -> dict:
+    overview = _overview(conn)
+    slow_payload, slow = _slow_queries(
+        conn, limit=10, min_calls=analysis.MIN_CALLS_FOR_SLOW_FINDING
+    )
+    slow = analysis.slow_query_findings(slow)
+    _, missing = _missing_indexes(conn)
+    _, bloat = _table_bloat(conn)
+    _, unused = _index_usage(conn)
+    notes = {}
+    if not slow_payload.get("available", True):
+        notes["slow_queries"] = slow_payload["message"]
+    return report.build_report(
+        conn.engine,
+        overview,
+        {
+            "slow_queries": slow,
+            "missing_indexes": missing,
+            "table_bloat": bloat,
+            "unused_indexes": unused,
+        },
+        notes=notes,
+    )
+
+
+def _write_card(rep: dict, card_path: str) -> dict:
+    """Write the SVG card next to the report; never fail the report."""
+    try:
+        path = Path(card_path).expanduser().resolve()
+        if path.suffix.lower() != ".svg":
+            return {"card_error": "card_path must end in .svg"}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(card.render_card_svg(rep), encoding="utf-8")
+        return {"card_path": str(path)}
+    except Exception as exc:
+        return {"card_error": f"Could not write the card: {exc}"}
+
+
 @mcp.tool()
-def health_report(database_url: str | None = None) -> dict:
+def health_report(
+    database_url: str | None = None, card_path: str | None = None
+) -> dict:
     """Run every health check in one call and return a single report:
     an overall score (0-100), findings sorted by severity, and a concrete
     suggested fix for each finding (SQL text, never executed). Works for
-    MySQL and PostgreSQL; the engine is picked from the URL scheme."""
+    MySQL and PostgreSQL; the engine is picked from the URL scheme.
 
-    def go(conn):
-        overview = _overview(conn)
-        slow_payload, slow = _slow_queries(
-            conn, limit=10, min_calls=analysis.MIN_CALLS_FOR_SLOW_FINDING
-        )
-        slow = analysis.slow_query_findings(slow)
-        _, missing = _missing_indexes(conn)
-        _, bloat = _table_bloat(conn)
-        _, unused = _index_usage(conn)
-        notes = {}
-        if not slow_payload.get("available", True):
-            notes["slow_queries"] = slow_payload["message"]
-        return report.build_report(
-            conn.engine,
-            overview,
-            {
-                "slow_queries": slow,
-                "missing_indexes": missing,
-                "table_bloat": bloat,
-                "unused_indexes": unused,
-            },
-            notes=notes,
-        )
-
-    return _run(database_url, go)
+    `report_text` is a ready-to-show Markdown report. Pass `card_path`
+    (a path ending in .svg) to also write a visual summary card there."""
+    rep = _run(database_url, _health_report)
+    if card_path and "error" not in rep:
+        rep.update(_write_card(rep, card_path))
+    return rep
 
 
 @mcp.tool()
@@ -320,7 +346,50 @@ def index_usage(database_url: str | None = None) -> dict:
     return _run(database_url, lambda conn: _index_usage(conn)[0])
 
 
-def main() -> None:
+def _cli_report(args) -> int:
+    rep = _run(args.url, _health_report)
+    if "error" in rep:
+        print(rep["error"], file=sys.stderr)
+        return 1
+    if args.card:
+        result = _write_card(rep, args.card)
+        if "card_error" in result:
+            print(result["card_error"], file=sys.stderr)
+            return 1
+        print(f"Card written to {result['card_path']}", file=sys.stderr)
+    if args.json:
+        Path(args.json).write_text(
+            json.dumps(rep, indent=2, default=str), encoding="utf-8"
+        )
+    if args.output:
+        Path(args.output).write_text(rep["report_text"] + "\n", encoding="utf-8")
+    else:
+        print(rep["report_text"])
+    return 0
+
+
+def main(argv: list[str] | None = None) -> None:
+    """With no arguments: run the MCP server over stdio (what MCP clients
+    launch). `db-health-mcp report ...` runs one health report from the
+    command line instead."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="db-health-mcp")
+    sub = parser.add_subparsers(dest="command")
+    rp = sub.add_parser("report", help="run health_report once and print it")
+    rp.add_argument("--url", help="database URL (default: $DATABASE_URL)")
+    rp.add_argument("--card", metavar="PATH.svg", help="also write the SVG card")
+    rp.add_argument("--output", "-o", metavar="PATH.md",
+                    help="write the Markdown report to a file instead of stdout")
+    rp.add_argument("--json", metavar="PATH.json",
+                    help="also write the full report as JSON")
+    args = parser.parse_args(argv)
+    if args.command == "report":
+        # Windows consoles default to a legacy code page; the report has
+        # non-ASCII characters (badges, dashes).
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        sys.exit(_cli_report(args))
     mcp.run(transport="stdio")
 
 
