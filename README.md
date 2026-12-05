@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
   <img src="https://img.shields.io/badge/MySQL-8-4479A1?logo=mysql&logoColor=white" alt="MySQL 8">
   <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 16">
-  <img src="https://img.shields.io/badge/tests-30%20passing-brightgreen" alt="30 tests passing">
+  <img src="https://img.shields.io/badge/tests-47%20passing-brightgreen" alt="47 tests passing">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
   <img src="https://img.shields.io/badge/MCP-server-purple" alt="MCP server">
 </p>
@@ -93,7 +93,7 @@ Suggested fix: `DROP INDEX `idx_nickname_unused` ON `healthdemo`.`users`;`
 ```
 
 Verified end to end against live **MySQL 8.0.46** and **PostgreSQL 16.15**
-(all six tools, both engines), plus 30 unit tests with mocked rows.
+(all six tools, both engines), plus 47 unit tests with mocked rows.
 
 ## Individual check tools
 
