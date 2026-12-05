@@ -1,0 +1,42 @@
+name: Weekly Release
+
+on:
+  schedule:
+    - cron: "17 17 * * 1"   # 每周一 17:17 UTC ≈ 09:17 PT
+  workflow_dispatch:        # 也可在 Actions 页手动随时触发
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide version
+        id: ver
+        run: |
+          CUR=$(grep -m1 '^version = ' pyproject.toml | sed 's/.*"\(.*\)".*/\1/')
+          if ! git rev-parse "v$CUR" >/dev/null 2>&1; then
+            echo "version=$CUR" >> "$GITHUB_OUTPUT"   # 当前版本还没发过，直接发它
+            exit 0
+          fi
+          if [ -z "$(git log "v$CUR"..HEAD --oneline)" ]; then
+            echo "本周没有新提交，跳过"; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          NEW=$(python3 -c "v='$CUR'.split('.'); v[2]=str(int(v[2])+1); print('.'.join(v))")
+          sed -i "s/^version = \"$CUR\"/version = \"$NEW\"/" pyproject.toml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release $NEW"
+          git push
+          echo "version=$NEW" >> "$GITHUB_OUTPUT"
+
+      - name: Tag (triggers publish.yml -> PyPI)
+        if: steps.ver.outputs.skip != '1'
+        run: |
+          git tag "v${{ steps.ver.outputs.version }}"
+          git push origin "v${{ steps.ver.outputs.version }}"
