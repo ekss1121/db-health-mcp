@@ -7,6 +7,7 @@
   <img src="https://img.shields.io/badge/tests-47%20passing-brightgreen" alt="47 tests passing">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
   <img src="https://img.shields.io/badge/MCP-server-purple" alt="MCP server">
+  <a href="https://glama.ai/mcp/servers/ekss1121/db-health-mcp"><img src="https://glama.ai/mcp/servers/ekss1121/db-health-mcp/badges/score.svg" alt="db-health-mcp MCP server"></a>
 </p>
 
 <p align="center"><b>Your database looks fine. Probably.</b></p>
@@ -191,6 +192,14 @@ python scripts/selftest.py  # MCP handshake + tool list + error paths
 - [ ] Lock contention and long-running transaction checks
 - [ ] Replication lag check
 - [ ] A sibling project: cloud capacity/quota checks for AWS/GCP
+
+## Try it on Glama
+
+db-health-mcp is listed on [Glama](https://glama.ai/mcp/servers/ekss1121/db-health-mcp).
+On the listing page you can:
+
+- browse the server's tools and check its quality score
+- test the server online using [MCP Inspector](https://glama.ai/mcp/inspector), before installing anything
 
 ## License
 
