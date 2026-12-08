@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "db-health-mcp"
-version = "0.2.2"
+version = "0.2.3"
 description = "An MCP server that gives your AI agent a stethoscope for MySQL (and PostgreSQL): one-call health report with a score, plus slow queries, missing indexes, fragmentation/bloat, and unused indexes."
 readme = "README.md"
 license = { text = "MIT" }
